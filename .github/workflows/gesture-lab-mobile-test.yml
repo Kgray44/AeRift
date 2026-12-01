@@ -42,8 +42,21 @@ jobs:
           test -n "$app" && test -f "$app/Info.plist"
           plutil -lint "$app/Info.plist"
           test ! -e "$app/embedded.mobileprovision"
-          if codesign -dv "$app" >/dev/null 2>&1; then
-            echo 'Unexpected signing on simulator product' >&2
+          binary_name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")"
+          [[ "$binary_name" =~ ^[A-Za-z0-9._-]+$ && "$binary_name" != . && "$binary_name" != .. ]]
+          binary="$app/$binary_name"
+          test -f "$binary"
+          lipo -verify_arch arm64 "$binary"
+          # The arm64 linker may embed an ad-hoc seal without an Apple identity.
+          # Verify that fact before removing it from the test-only output.
+          if signature="$(codesign -dvv "$binary" 2>&1)"; then
+            grep -qx 'Signature=adhoc' <<<"$signature"
+            grep -qx 'TeamIdentifier=not set' <<<"$signature"
+            ! grep -q '^Authority=' <<<"$signature" || exit 1
+            codesign --remove-signature "$binary"
+          fi
+          if codesign -dv "$binary" >/dev/null 2>&1 || codesign -dv "$app" >/dev/null 2>&1; then
+            echo 'Unexpected signature on simulator test output' >&2
             exit 1
           fi
           echo "Unsigned simulator app qualified: $GITHUB_SHA"
