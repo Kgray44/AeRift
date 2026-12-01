@@ -1,3 +1,4 @@
+import { labProfile } from "./lab-profile.js";
 import { GestureIntent, MAX_ATTEMPT_MS, type CameraState, type GestureFeedback, type GestureInterruption, type GestureTarget } from "./intent.js";
 import { HandLandmarkTracker, type LandmarkFrame } from "./landmarks.js";
 
@@ -77,7 +78,7 @@ export class NativeGestureCamera {
       }
       if (result.camera === "ready") {
         if (lastFrameAt === Infinity) lastFrameAt = now;
-        if (now - Math.max(this.lastFrameAt, lastFrameAt) > 750) this.stop("error", "capture-timeout");
+        if (now - Math.max(this.lastFrameAt, lastFrameAt) > labProfile.lossMs) this.stop("error", "capture-timeout");
       }
     }, 50);
   }
@@ -116,6 +117,7 @@ export class NativeGestureCamera {
       this.lastFrameAt = performance.now();
       const observation = this.tracker.observe({
         ...event.frame, captureMs: event.frame.captureMs + this.offset,
+        hands: this.lastFrameAt - (event.frame.captureMs + this.offset) > labProfile.maxLatency ? [] : event.frame.hands,
       });
       if (this.publish(this.intent.observe(observation, this.lastFrameAt))) this.stop();
     } catch {

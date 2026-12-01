@@ -1,7 +1,9 @@
 //! Feature-gated Windows x64 qualification provider for the pinned MediaPipe C ABI.
 //! Not registered by AeRift; the isolated headless probe compiles the same code.
 
-use aerift_transfer::ambient_camera::{CameraIssue, Landmark, RgbFrame, RgbLandmarker};
+use aerift_transfer::ambient_camera::{
+    CameraIssue, HandDetection, Landmark, RgbFrame, RgbLandmarker,
+};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{c_char, c_int, c_void},
@@ -224,9 +226,9 @@ impl Task {
             },
             mode: 2,
             num_hands: 2,
-            detection: 0.5,
-            presence: 0.5,
-            tracking: 0.5,
+            detection: 0.43,
+            presence: 0.45,
+            tracking: 0.45,
             callback: null_mut(),
         };
         let mut value = null_mut();
@@ -267,9 +269,12 @@ impl Drop for DetectionLease<'_> {
     }
 }
 impl DetectionLease<'_> {
-    fn landmarks(&self) -> Result<Option<[Landmark; 21]>, CameraIssue> {
-        if self.data.hands_count != 1 {
-            return Ok(None);
+    fn landmarks(&self) -> Result<HandDetection, CameraIssue> {
+        if self.data.hands_count == 0 {
+            return Ok(HandDetection::Missing);
+        }
+        if self.data.hands_count > 1 {
+            return Ok(HandDetection::Ambiguous);
         }
         let points = unsafe { self.data.hands.as_ref() }.ok_or(CameraIssue::InvalidFrame)?;
         if points.count != 21 || points.points.is_null() {
@@ -289,7 +294,7 @@ impl DetectionLease<'_> {
                 || !(0.0..=1.0).contains(&source.x)
                 || !(0.0..=1.0).contains(&source.y)
             {
-                return Ok(None); // Never turn clipped/out-of-frame landmarks into a gesture.
+                return Ok(HandDetection::Missing); // Never turn clipped/out-of-frame landmarks into a gesture.
             }
             *point = Landmark {
                 x: source.x,
@@ -298,7 +303,7 @@ impl DetectionLease<'_> {
                 confidence: None,
             };
         }
-        Ok(Some(result))
+        Ok(HandDetection::Single(result))
     }
 }
 
@@ -322,9 +327,9 @@ impl RgbLandmarker for VerifiedWindowsLandmarker {
         &mut self,
         frame: &RgbFrame,
         budget: Duration,
-    ) -> Result<Option<[Landmark; 21]>, CameraIssue> {
+    ) -> Result<HandDetection, CameraIssue> {
         if budget.is_zero() {
-            return Ok(None);
+            return Ok(HandDetection::Missing);
         }
         let task = self.task.as_mut().ok_or(CameraIssue::ModelUnavailable)?;
         let started = Instant::now();
@@ -334,7 +339,7 @@ impl RgbLandmarker for VerifiedWindowsLandmarker {
             .unwrap_or_default();
         let timestamp = i64::try_from(age.as_millis()).map_err(|_| CameraIssue::InvalidFrame)?;
         if task.last_ms.is_some_and(|prior| timestamp <= prior) {
-            return Ok(None);
+            return Ok(HandDetection::Missing);
         }
         let mut image = null_mut();
         let result = unsafe {
@@ -375,7 +380,7 @@ impl RgbLandmarker for VerifiedWindowsLandmarker {
             api: &task.api,
         };
         if started.elapsed() > budget {
-            return Ok(None);
+            return Ok(HandDetection::Missing);
         }
         lease.landmarks()
     }

@@ -1,6 +1,8 @@
 import type { GestureCommand } from "../../app-contract/src/v1.js";
 import { MAX_FRAME_GAP_MS, type GestureObservation, type Posture } from "./landmarks.js";
 
+import { labProfile } from "./lab-profile.js";
+
 export const MAX_ATTEMPT_MS = 30_000;
 const PHASE_WINDOW_MS = 3_000;
 
@@ -67,9 +69,13 @@ export class GestureIntent {
   private progress = 0;
   private track: number | null = null;
   private last = -Infinity;
+  private seen = -Infinity;
+  private misses = 0;
+  private neutral = 0;
+  private adjacent = false;
   private phaseDeadline = Infinity;
   private attemptDeadline = Infinity;
-  private dwell: { posture: Posture; start: number; samples: number } | null = null;
+  private dwell: { posture: Posture; last: number; elapsed: number; samples: number } | null = null;
 
   constructor(private readonly id: string, target: GestureTarget, private readonly dispatch: Dispatch) {
     if (!id || (target.kind === "send" ? !target.selectionId || !target.deviceId : !target.transferId)) {
@@ -136,38 +142,69 @@ export class GestureIntent {
     if (!this.active || this.camera !== "ready") return this.feedback;
     if (now >= this.attemptDeadline) return this.cancel("attempt-timeout");
     const { captureMs: at, posture, track, confidence } = observation;
-    const fresh = Number.isFinite(now) && Number.isFinite(at) && now - at <= 150 && at <= now + 5 && at > this.last;
+    const ordered = Number.isFinite(now) && Number.isFinite(at) && at > this.seen && at <= now + 5;
+    if (!ordered) return this.phase === "acquiring" ? this.feedback : this.cancel("stale-frame");
+    this.seen = at;
+    if (observation.ambiguous) {
+      this.dwell = null;
+      this.adjacent = false;
+      return this.phase === "acquiring" ? this.feedback : this.cancel("tracking-lost");
+    }
+    const fresh = now - at <= labProfile.maxLatency;
     const usable = fresh && track !== null && posture !== "unusable" &&
       (confidence === null || (Number.isFinite(confidence) && confidence >= 0.6 && confidence <= 1));
-    const continuous = usable && this.track === track && at - this.last <= MAX_FRAME_GAP_MS;
     this.posture = usable ? posture : "unusable";
     this.confidence = usable ? confidence : null;
-    if (!continuous) {
-      if (this.phase !== "acquiring") {
-        if (!fresh) return this.cancel("stale-frame");
-        return this.cancel(usable && at - this.last > MAX_FRAME_GAP_MS ? "frame-gap" : "tracking-lost");
+    if (this.phase !== "acquiring" && now >= this.phaseDeadline) return this.cancel("confirmation-timeout");
+    if (this.phase !== "acquiring" && now - this.last > MAX_FRAME_GAP_MS) return this.cancel("frame-gap");
+    if (!usable) {
+      this.adjacent = false;
+      if (++this.misses > labProfile.missFrames) {
+        if (this.phase !== "acquiring") return this.cancel(fresh ? "tracking-lost" : "stale-frame");
+        this.dwell = null;
+        this.track = null;
+        this.progress = 0;
       }
+      return this.feedback;
+    }
+    this.misses = 0;
+    if (this.track !== track || at - this.last > MAX_FRAME_GAP_MS) {
+      if (this.phase !== "acquiring") return this.cancel("tracking-lost");
       this.dwell = null;
+      this.adjacent = false;
       this.progress = 0;
     }
-    if (!usable) return this.feedback;
-
     this.track = track;
     this.last = at;
     if (now >= this.phaseDeadline) return this.cancel("confirmation-timeout");
-    if (this.dwell?.posture !== posture) this.dwell = { posture, start: at, samples: 0 };
-    this.dwell.samples++;
-
-    // Crossdeck's three samples and timed dwell per phase. Neutral resets that posture's dwell.
     const acquiring = this.phase === "acquiring";
     const held = this.phase === "held";
     const expected = acquiring || held ? "open" : "fist";
-    const dwellMs = acquiring ? 200 : 130;
-    this.progress = posture === expected
-      ? Math.min((at - this.dwell.start) / dwellMs, this.dwell.samples / 3, 1)
-      : 0;
+    const dwellMs = acquiring ? 200 : held ? labProfile.dropMs : labProfile.grabMs;
+    if (posture === "neutral") {
+      if (++this.neutral > labProfile.neutralFrames) this.dwell = null;
+      this.adjacent = false;
+      this.progress = 0;
+      return this.feedback;
+    }
+    this.neutral = 0;
+    if (posture !== expected) {
+      this.dwell = null;
+      this.adjacent = false;
+      this.progress = 0;
+    } else {
+      const dwell = this.dwell ??= { posture, last: at, elapsed: 0, samples: 0 };
+      const gap = at - dwell.last;
+      if (this.adjacent && gap <= labProfile.maxGoodGap) dwell.elapsed += gap;
+      dwell.last = at;
+      dwell.samples++;
+      this.adjacent = true;
+      this.progress = Math.min(dwell.elapsed / dwellMs, dwell.samples / labProfile.minSamples, 1);
+    }
     if (acquiring && this.progress === 1) {
       this.phase = "ready";
+      this.dwell = null;
+      this.adjacent = false;
       this.phaseDeadline = now + PHASE_WINDOW_MS;
       this.progress = 0;
     } else if (held && this.progress === 1) {
@@ -177,6 +214,8 @@ export class GestureIntent {
       this.phase = posture === "fist" ? "grasping" : "ready";
       if (this.progress === 1) {
         this.phase = "held";
+        this.dwell = null;
+        this.adjacent = false;
         this.phaseDeadline = now + PHASE_WINDOW_MS;
         this.progress = 0;
         this.dispatch({ version: 1, action: "arm", intentId: this.id }, this.bound);

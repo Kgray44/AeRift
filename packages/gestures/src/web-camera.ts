@@ -2,7 +2,9 @@
 import { GestureIntent, MAX_ATTEMPT_MS, type CameraState, type GestureFeedback, type GestureInterruption, type GestureTarget } from "./intent.js";
 import { HandLandmarkTracker, type LandmarkFrame } from "./landmarks.js";
 
-const CAPTURE_INTERVAL_MS = 64;
+import { labProfile } from "./lab-profile.js";
+
+const CAPTURE_INTERVAL_MS = labProfile.interval;
 
 interface CameraOptions {
   workerUrl: URL;
@@ -192,7 +194,7 @@ export class WebGestureCamera {
       if (!this.active || this.worker !== worker) return;
       const now = performance.now();
       if (this.intent.tick(now).phase === "interrupted") return this.stop("suspended");
-      if (now - lastFrame > (receivedFrame ? 750 : 3_000)) return this.stop("error", "capture-timeout");
+      if (now - lastFrame > (receivedFrame ? labProfile.lossMs : 3_000)) return this.stop("error", "capture-timeout");
       if (this.video.readyState < 2 || this.video.currentTime === mediaTime) {
         this.poll = setTimeout(() => void pump(), 40);
         return;
@@ -238,7 +240,7 @@ export class WebGestureCamera {
       receivedFrame = true;
       try {
         const observation = tracker.observe({
-          captureMs: data.capture, width: data.width, height: data.height, hands: data.hands,
+          captureMs: data.capture, width: data.width, height: data.height, hands: performance.now() - data.capture > labProfile.maxLatency ? [] : data.hands,
         });
         if (this.publish(this.intent.observe(observation, performance.now()))) return this.stop();
         // Bound the capture rate without adding idle time after a slow inference.

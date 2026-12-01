@@ -1,0 +1,103 @@
+name: Gesture Lab mobile qualification
+on:
+  push:
+    branches: [test/gesture-lab-mobile-20261201]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-unsigned:
+    name: iOS unsigned simulator build
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify Swift gesture adapters and build without signing
+        shell: bash
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          swift_dir=apps/aerift/src-tauri/src/platform/ios/swift/Sources
+          xcrun --sdk iphonesimulator swiftc -typecheck -swift-version 5 \
+            -sdk "$sdk" -target aarch64-apple-ios15.0-simulator \
+            "$swift_dir/HandCamera.swift" "$swift_dir/NativeDropRecognizer.swift"
+          command -v xcodegen || brew install xcodegen
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          npm ci
+          npm run test:gestures
+          printf '%s\n' 'CODE_SIGNING_ALLOWED = NO' 'CODE_SIGNING_REQUIRED = NO' > "$RUNNER_TEMP/unsigned.xcconfig"
+          export XCODE_XCCONFIG_FILE="$RUNNER_TEMP/unsigned.xcconfig"
+          bash apps/ios/prepare-apple.sh "$PWD/apps/aerift"
+          (cd apps/aerift && npm run tauri -- ios build --ci --debug --target aarch64-sim -- --locked)
+          app="$(find apps/aerift/src-tauri/gen/apple/build -type d -name AeRift.app -print -quit)"
+          test -n "$app" && test -f "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          test ! -e "$app/embedded.mobileprovision"
+          if codesign -dv "$app" >/dev/null 2>&1; then
+            echo 'Unexpected signing on simulator product' >&2
+            exit 1
+          fi
+          echo "Unsigned simulator app qualified: $GITHUB_SHA"
+
+  android-unsigned:
+    name: Android unsigned ARM64 and x86_64 build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ANDROID_NDK_VERSION: '29.0.14206865'
+      RUSTUP_TOOLCHAIN: '1.100.0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare pinned Android toolchain
+        run: bash apps/android/bootstrap-ci-tools.sh
+      - name: Verify gesture and camera-clock tests
+        shell: bash
+        run: |
+          npm ci
+          npm run test:gestures
+          plugin=apps/aerift/src-tauri/src/platform/android/android/src
+          package=com/kgamazing44/aerift/plugin
+          mkdir -p "$RUNNER_TEMP/camera-clock"
+          javac -d "$RUNNER_TEMP/camera-clock" "$plugin/main/java/$package/CameraCaptureClock.java" \
+            "$plugin/test/java/$package/CameraCaptureClockCheck.java"
+          java -cp "$RUNNER_TEMP/camera-clock" com.kgamazing44.aerift.plugin.CameraCaptureClockCheck
+      - name: Build and verify local unsigned APK and AAB
+        shell: bash
+        run: |
+          unset AERIFT_ANDROID_STORE_PASS AERIFT_ANDROID_KEY_PASS AERIFT_ANDROID_KEYSTORE AERIFT_ANDROID_KEY_ALIAS
+          bash apps/android/build-android.sh release
+          base=apps/aerift/src-tauri/gen/android/app/build/outputs
+          mapfile -t apks < <(find "$base/apk" -name '*-release-unsigned.apk' -type f)
+          mapfile -t aabs < <(find "$base/bundle" -name '*-release.aab' -type f)
+          [[ ${#apks[@]} -eq 1 && ${#aabs[@]} -eq 1 ]]
+          bash apps/android/verify-package.sh "${apks[0]}"
+          unzip -tq "${aabs[0]}"
+          if "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "${apks[0]}"; then
+            echo 'Unexpected signing on Android package' >&2
+            exit 1
+          fi
+          if unzip -Z1 "${aabs[0]}" | grep -Ei '^META-INF/[^/]+\.(RSA|DSA|EC|SF)$'; then
+            echo 'Unexpected signing on Android bundle' >&2
+            exit 1
+          fi
+          git diff --exit-code -- Cargo.lock package-lock.json apps/aerift/src-tauri/Cargo.lock
+          echo "Unsigned Android APK and AAB qualified: $GITHUB_SHA"

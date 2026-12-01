@@ -28,9 +28,9 @@ self.onmessage = async ({ data }) => {
         baseOptions: { modelAssetBuffer: new Uint8Array(model), delegate: "CPU" },
         runningMode: "VIDEO",
         numHands: 2,
-        minHandDetectionConfidence: 0.6,
-        minHandPresenceConfidence: 0.6,
-        minTrackingConfidence: 0.6,
+        minHandDetectionConfidence: 0.43,
+        minHandPresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45,
       });
       self.postMessage({ type: "READY", generation });
     } catch {

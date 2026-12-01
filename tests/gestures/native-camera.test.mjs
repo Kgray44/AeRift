@@ -106,7 +106,7 @@ test("the native watchdog publishes lost frame feedback before teardown", async 
     s.intent.observe({ captureMs, track: 1, posture: "open", confidence: null }, captureMs + 5);
   }
   assert.equal(s.intent.feedback.phase, "ready");
-  now = 450;
+  now = 1171;
   t.mock.timers.tick(50);
   await Promise.resolve();
   assert.equal(s.subscribed, false);

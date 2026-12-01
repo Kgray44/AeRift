@@ -3,7 +3,9 @@
 
 #[path = "ambient_camera_pixels.rs"]
 mod pixels;
-pub use pixels::{DriverReadGate, MAX_RGB32_BYTES, Rgb32Layout, RgbFrame, RgbLandmarker};
+pub use pixels::{
+    DriverReadGate, HandDetection, MAX_RGB32_BYTES, Rgb32Layout, RgbFrame, RgbLandmarker,
+};
 
 use crate::ambient::{AmbientPolicy, CameraMode};
 use std::{
@@ -31,6 +33,7 @@ pub struct LandmarkFrame {
     pub width: u16,
     pub height: u16,
     pub hand: Option<[Landmark; 21]>,
+    pub ambiguous: bool,
 }
 impl LandmarkFrame {
     fn is_valid(self, now: Instant, prior: Option<Instant>) -> bool {

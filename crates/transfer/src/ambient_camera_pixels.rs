@@ -97,13 +97,19 @@ impl RgbFrame {
 
 /// A pinned local-only native inference adapter. The consumer owns the model and
 /// hands these frames to it in the same process. No camera frames leave this API.
+pub enum HandDetection {
+    Missing,
+    Ambiguous,
+    Single([Landmark; 21]),
+}
+
 pub trait RgbLandmarker: Send + 'static {
     fn preflight(&mut self) -> Result<(), CameraIssue>;
     fn recognize(
         &mut self,
         frame: &RgbFrame,
         budget: Duration,
-    ) -> Result<Option<[Landmark; 21]>, CameraIssue>;
+    ) -> Result<HandDetection, CameraIssue>;
 }
 
 /// One outstanding asynchronous OS capture read. Late callbacks discard their

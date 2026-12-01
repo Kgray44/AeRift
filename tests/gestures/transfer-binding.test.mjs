@@ -80,7 +80,7 @@ test("revalidates the peer identity on a matching incoming transfer ID", () => {
 test("tracking interruption cannot authorize an offer", () => {
   const { binding, accepted } = setup();
   grasp(binding);
-  const feedback = binding.intent.observe({ captureMs: 500, posture: "unusable", track: null, confidence: null }, 500);
+  const feedback = binding.intent.observe({ captureMs: 500, posture: "unusable", track: null, confidence: null, ambiguous: true }, 500);
   assert.equal(feedback.interruption, "tracking-lost");
   release(binding);
   assert.deepEqual(accepted, []);

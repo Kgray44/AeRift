@@ -2,7 +2,7 @@
 //! Only a future native consent flow may construct a device grant.
 
 use aerift_transfer::ambient_camera::{
-    CameraCadence, CameraIssue, DriverReadGate, LandmarkFrame, LocalCameraProvider,
+    CameraCadence, CameraIssue, DriverReadGate, HandDetection, LandmarkFrame, LocalCameraProvider,
     LocalLandmarkSource, Rgb32Layout, RgbFrame, RgbLandmarker,
 };
 use std::{
@@ -150,7 +150,7 @@ impl<M: RgbLandmarker> LocalLandmarkSource for WindowsLandmarkLease<M> {
             return Ok(None);
         }
         self.grant.allowed()?;
-        let hand = self
+        let detection = self
             .model
             .lock()
             .map_err(|_| CameraIssue::ModelUnavailable)?
@@ -162,11 +162,17 @@ impl<M: RgbLandmarker> LocalLandmarkSource for WindowsLandmarkLease<M> {
         if !(self.occupancy)() {
             return Err(CameraIssue::IndicatorUnavailable);
         }
+        let (hand, ambiguous) = match detection {
+            HandDetection::Missing => (None, false),
+            HandDetection::Ambiguous => (None, true),
+            HandDetection::Single(points) => (Some(points), false),
+        };
         Ok(Some(LandmarkFrame {
             captured: frame.captured,
             width: frame.width,
             height: frame.height,
             hand,
+            ambiguous,
         }))
     }
 }

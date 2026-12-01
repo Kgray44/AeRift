@@ -33,6 +33,7 @@ impl LocalLandmarkSource for CameraLease {
             captured: Instant::now(),
             width: if self.1 { 0 } else { 640 },
             height: 480,
+            ambiguous: false,
             hand: None,
         }))
     }
@@ -186,6 +187,7 @@ impl LocalLandmarkSource for InFlight {
             captured: Instant::now(),
             width: 480,
             height: 360,
+            ambiguous: false,
             hand: None,
         }))
     }

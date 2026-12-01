@@ -2,8 +2,8 @@ package com.kgamazing44.aerift.plugin;
 
 /** Converts Camera2 sample timestamps to the event clock without aging them from receipt time. */
 final class CameraCaptureClock {
-    private static final long FRAME_INTERVAL_NS = 75_000_000L;
-    private static final long MAX_AGE_NS = 150_000_000L;
+    private static final long FRAME_INTERVAL_NS = 64_000_000L;
+    private static final long MAX_AGE_NS = 260_000_000L;
     private long lastSensor = -1;
     private long lastCapture = -1;
 

@@ -147,9 +147,9 @@ internal class AndroidCamera(private val activity: Activity) : Application.Activ
                             .setBaseOptions(BaseOptions.builder().setModelAssetPath(MODEL).build())
                             .setRunningMode(RunningMode.VIDEO)
                             .setNumHands(2)
-                            .setMinHandDetectionConfidence(.6f)
-                            .setMinHandPresenceConfidence(.6f)
-                            .setMinTrackingConfidence(.6f)
+                            .setMinHandDetectionConfidence(.43f)
+                            .setMinHandPresenceConfidence(.45f)
+                            .setMinTrackingConfidence(.45f)
                             .build()
                         attempt.detector = HandLandmarker.createFromOptions(context, options)
                         main.post { bind(attempt, owner) }

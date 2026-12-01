@@ -221,7 +221,7 @@ private final class HandCapture: NSObject, AVCaptureVideoDataOutputSampleBufferD
         let timestamp = sourceClock.convertTime(sample.presentationTimeStamp, to: CMClockGetHostTimeClock())
             .seconds * 1_000
         let age = HandCamera.clockMs() - timestamp
-        guard age.isFinite, age >= 0, age <= 150, timestamp - lastFrameMs >= 75,
+        guard age.isFinite, age >= 0, age <= 260, timestamp - lastFrameMs >= 64,
               delivery.wait(timeout: .now()) == .success else { return }
         lastFrameMs = timestamp
 

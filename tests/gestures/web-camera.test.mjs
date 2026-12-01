@@ -102,7 +102,7 @@ test("a fast worker stays within the planned camera cadence", async (t) => {
 });
 
 test("late inference still interrupts without offering the selected file", async (t) => {
-  const gesture = await handleGesture(t, { inferenceMs: 30, releaseMs: 180 });
+  const gesture = await handleGesture(t, { inferenceMs: 30, releaseMs: 280 });
   assert.deepEqual(gesture.received, ["arm", "interrupt"]);
   assert.match(gesture.interruption, /stale-frame|frame-gap/);
 });

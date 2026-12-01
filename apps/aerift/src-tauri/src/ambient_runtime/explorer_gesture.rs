@@ -5,11 +5,13 @@
 use aerift_transfer::ambient_camera::{CAPTURE_FRESHNESS, Landmark, LandmarkFrame};
 use std::time::{Duration, Instant};
 
-const MAX_GAP: Duration = Duration::from_millis(220);
+const MAX_GAP: Duration = Duration::from_millis(950);
 const OPEN_DWELL: Duration = Duration::from_millis(200);
 const FIST_DWELL: Duration = Duration::from_millis(130);
 const ARMED_WINDOW: Duration = Duration::from_secs(3);
 const MIN_SAMPLES: u8 = 3;
+const MAX_MISSES: u8 = 12;
+const MAX_DWELL_GAP: Duration = Duration::from_millis(120);
 
 /// A snapshot from the trusted native host, never IPC. All three identity
 /// fields must describe one uninterrupted opt-in, permission, visible camera
@@ -67,8 +69,7 @@ impl Palm {
             && self.height == prior.height
             && self.captured > prior.captured
             && self.captured.duration_since(prior.captured) <= MAX_GAP
-            && (self.center_x - prior.center_x)
-                .hypot((self.center_y - prior.center_y) / aspect)
+            && (self.center_x - prior.center_x).hypot((self.center_y - prior.center_y) / aspect)
                 + 0.25 * (self.scale - prior.scale).abs()
                 <= 0.14
     }
@@ -77,7 +78,8 @@ impl Palm {
 #[derive(Clone, Copy)]
 struct Dwell {
     posture: Posture,
-    since: Instant,
+    last: Instant,
+    elapsed: Duration,
     samples: u8,
 }
 
@@ -87,6 +89,10 @@ pub(super) struct ExplorerGesture<A> {
     watermark: Option<Instant>,
     dwell: Option<Dwell>,
     armed_until: Option<Instant>,
+    misses: u8,
+    neutral: u8,
+    adjacent: bool,
+    smoothed: Option<[Landmark; 21]>,
 }
 
 impl<A: Copy + Eq> Default for ExplorerGesture<A> {
@@ -97,6 +103,10 @@ impl<A: Copy + Eq> Default for ExplorerGesture<A> {
             watermark: None,
             dwell: None,
             armed_until: None,
+            misses: 0,
+            neutral: 0,
+            adjacent: false,
+            smoothed: None,
         }
     }
 }
@@ -106,6 +116,10 @@ impl<A: Copy + Eq> ExplorerGesture<A> {
         self.prior = None;
         self.dwell = None;
         self.armed_until = None;
+        self.misses = 0;
+        self.neutral = 0;
+        self.adjacent = false;
+        self.smoothed = None;
     }
 
     /// Consume the current replaceable mailbox entry at most once. A first
@@ -129,7 +143,7 @@ impl<A: Copy + Eq> ExplorerGesture<A> {
         {
             self.reset_attempt();
         }
-        let frame = newest?;
+        let mut frame = newest?;
         let at = frame.captured;
         if !fresh(at, now)
             || at < context.active_since
@@ -139,41 +153,76 @@ impl<A: Copy + Eq> ExplorerGesture<A> {
             return None;
         }
         self.watermark = Some(at);
-        let Some((palm, posture)) = classify(frame) else {
+        if frame.ambiguous {
             self.reset_attempt();
+            return None;
+        }
+        let Some((palm, _)) = classify(frame) else {
+            self.adjacent = false;
+            self.misses += 1;
+            if self.misses > MAX_MISSES {
+                self.reset_attempt();
+            }
             return None;
         };
         if !self.prior.is_some_and(|prior| palm.continuous(prior)) {
             self.reset_attempt();
         }
         self.prior = Some(palm);
+        self.misses = 0;
+        if let (Some(points), Some(old)) = (frame.hand.as_mut(), self.smoothed) {
+            for (p, q) in points.iter_mut().zip(old) {
+                p.x += (q.x - p.x) * 0.22;
+                p.y += (q.y - p.y) * 0.22;
+                p.z += (q.z - p.z) * 0.22;
+            }
+        }
+        self.smoothed = frame.hand;
+        let posture = classify(frame).map_or(Posture::Neutral, |(_, posture)| posture);
         if posture == Posture::Neutral {
-            self.dwell = None;
+            self.neutral = self.neutral.saturating_add(1);
+            if self.neutral > 1 {
+                self.dwell = None;
+            }
+            self.adjacent = false;
             return None;
         }
+        self.neutral = 0;
         let dwell = self.dwell.get_or_insert(Dwell {
             posture,
-            since: at,
+            last: at,
+            elapsed: Duration::ZERO,
             samples: 0,
         });
         if dwell.posture != posture {
             *dwell = Dwell {
                 posture,
-                since: at,
+                last: at,
+                elapsed: Duration::ZERO,
                 samples: 0,
             };
+            self.adjacent = false;
         }
+        let gap = at.duration_since(dwell.last);
+        if self.adjacent && gap <= MAX_DWELL_GAP {
+            dwell.elapsed += gap;
+        }
+        dwell.last = at;
+        self.adjacent = true;
         dwell.samples = dwell.samples.saturating_add(1);
         if dwell.samples < MIN_SAMPLES {
             return None;
         }
-        let elapsed = at.duration_since(dwell.since);
+        let elapsed = dwell.elapsed;
         if self.armed_until.is_none() && posture == Posture::Open && elapsed >= OPEN_DWELL {
             self.armed_until = now.checked_add(ARMED_WINDOW);
         } else if self.armed_until.is_some() && posture == Posture::Fist && elapsed >= FIST_DWELL {
             // One pickup per deliberate open-to-fist attempt. No send/release.
             self.reset_attempt();
-            return Some(ExplorerPickup { context, captured: at });
+            return Some(ExplorerPickup {
+                context,
+                captured: at,
+            });
         }
         None
     }
@@ -192,7 +241,8 @@ fn classify(frame: LandmarkFrame) -> Option<(Palm, Posture)> {
             !(0.0..=1.0).contains(&p.x)
                 || !(0.0..=1.0).contains(&p.y)
                 || !p.z.is_finite()
-                || p.confidence.is_some_and(|score| !(0.6..=1.0).contains(&score))
+                || p.confidence
+                    .is_some_and(|score| !(0.6..=1.0).contains(&score))
         })
     {
         return None;
@@ -225,7 +275,7 @@ fn classify(frame: LandmarkFrame) -> Option<(Palm, Posture)> {
     };
     let size = distance(index, pinky).max(0.8 * distance(wrist, middle));
     if !(0.035..=0.65).contains(&size) {
-        return Some((palm, Posture::Neutral));
+        return None;
     }
     let mut extended = 0;
     let mut curled = 0;
@@ -299,6 +349,7 @@ mod tests {
             width: 640,
             height: 480,
             hand: Some(points),
+            ambiguous: false,
         }
     }
 
@@ -347,6 +398,21 @@ mod tests {
     }
 
     #[test]
+    fn isolated_dropped_results_do_not_erase_an_open_armed_hand() {
+        let start = Instant::now();
+        let ctx = Some(context(start));
+        let mut gesture = ExplorerGesture::default();
+        open(&mut gesture, ctx, start);
+        for i in 0..12 {
+            let at = start + ms(250 + 50 * i);
+            let mut missed = hand(at, Posture::Fist);
+            missed.hand = None;
+            assert!(gesture.observe(ctx, Some(missed), at).is_none());
+        }
+        assert!(fist(&mut gesture, ctx, start + ms(850)).is_some());
+    }
+
+    #[test]
     fn camera_revocation_before_pickup_or_before_dispatch_cannot_capture() {
         let start = Instant::now();
         let ctx = Some(context(start));
@@ -391,11 +457,14 @@ mod tests {
             let mut now = at;
             let mut bad = hand(at, Posture::Fist);
             match fault {
-                0 => bad.hand = None,
+                0 => {
+                    bad.hand = None;
+                    bad.ambiguous = true;
+                }
                 1 => bad.captured = start + ms(200),
                 2 => now += ms(151),
                 3 => {
-                    now += ms(221);
+                    now += ms(901);
                     bad.captured = now;
                 }
                 4 => bad
@@ -404,7 +473,16 @@ mod tests {
                     .unwrap()
                     .iter_mut()
                     .for_each(|p| p.x += 0.23),
-                5 => bad.hand.as_mut().unwrap()[8].confidence = Some(0.3),
+                5 => {
+                    for i in 0..13 {
+                        let invalid_at = at + ms(i * 30);
+                        let mut invalid = hand(invalid_at, Posture::Fist);
+                        invalid.hand.as_mut().unwrap()[8].confidence = Some(0.3);
+                        assert!(gesture.observe(ctx, Some(invalid), invalid_at).is_none());
+                    }
+                    now = at + ms(390);
+                    bad = hand(now, Posture::Fist);
+                }
                 _ => unreachable!(),
             }
             assert!(gesture.observe(ctx, Some(bad), now).is_none());

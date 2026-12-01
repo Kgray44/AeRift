@@ -109,21 +109,24 @@ test("the reopen window expires three seconds after the fist is confirmed", () =
   assert.deepEqual(s.commands.map(([action]) => action), ["arm", "interrupt"]);
 });
 
+const misses = (s, invalid = false, delay = 10) => {
+  for (let i = 0; i < 13; i++) s.sample(440 + i * 40, invalid ? 0 : null, { invalid, delay });
+};
 const interruptionCases = {
-  "lost hand": (s) => s.sample(500, null),
+  "lost hand": (s) => misses(s),
   "two hands": (s) => s.sample(500, 0, { two: true }),
   "tracking jump": (s) => s.sample(500, 0, { jump: true }),
-  "missing landmark": (s) => s.sample(500, 0, { invalid: true }),
+  "missing landmark": (s) => misses(s, true),
   "frame resize": (s) => s.sample(500, 0, { width: 720 }),
-  "capture gap": (s) => s.sample(700, 0),
-  "stale inference": (s) => s.sample(500, 0, { delay: 155 }),
+  "capture gap": (s) => s.sample(1390, 0),
+  "stale inference": (s) => { for (let i = 0; i < 13; i++) s.sample(440 + i * 40, 0, { delay: 270 }); },
   "reordered frame": (s) => s.sample(420, 0),
   "changed target": (s) => s.intent.updateContext({ ...s.context, deviceId: "other" }),
   "changed file": (s) => s.intent.updateContext({ ...s.context, selectionId: "other" }),
   "window blur": (s) => s.intent.setCamera("suspended"),
   "camera revoked": (s) => s.intent.setCamera("denied"),
   "explicit cancellation": (s) => s.intent.cancel(),
-  "silence": (s) => s.intent.tick(651),
+  "silence": (s) => s.intent.tick(1381),
   "held deadline": (s) => {
     for (let at = 500; at <= 3500; at += 100) s.sample(at, 4);
   },
