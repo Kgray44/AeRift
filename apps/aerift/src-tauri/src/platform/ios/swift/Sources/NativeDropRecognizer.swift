@@ -132,7 +132,7 @@ final class NativeDropRecognizer {
         } ?? points
         smoothed = blended
 
-        let posture = posture(blended, aspect: aspect)
+        let posture = self.posture(blended, aspect: aspect)
         let expected: Posture = phase == .acquiring || phase == .held ? .open : .fist
         if posture == .neutral {
             neutral += 1
@@ -202,10 +202,10 @@ final class NativeDropRecognizer {
                 distance(points[base + 1], points[base + 2], aspect: aspect) +
                 distance(points[base + 2], points[base + 3], aspect: aspect)
             let tipDistance = distance(points[base], points[base + 3], aspect: aspect)
-            let extension = length > palm * 0.35 ? tipDistance / length : -1
+            let straightness = length > palm * 0.35 ? tipDistance / length : -1
             let reach = tipDistance / palm
-            if extension >= 0.83, reach >= 0.48 { extended += 1 }
-            if extension >= 0, extension <= 0.72, reach <= 0.72 { curled += 1 }
+            if straightness >= 0.83, reach >= 0.48 { extended += 1 }
+            if straightness >= 0, straightness <= 0.72, reach <= 0.72 { curled += 1 }
         }
         if extended >= 3, curled == 0,
            distance(points[4], points[8], aspect: aspect) >= palm * 0.48 {
