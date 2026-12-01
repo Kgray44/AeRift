@@ -46,19 +46,31 @@ jobs:
           [[ "$binary_name" =~ ^[A-Za-z0-9._-]+$ && "$binary_name" != . && "$binary_name" != .. ]]
           binary="$app/$binary_name"
           test -f "$binary"
-          lipo -verify_arch arm64 "$binary"
-          # The arm64 linker may embed an ad-hoc seal without an Apple identity.
-          # Verify that fact before removing it from the test-only output.
-          if signature="$(codesign -dvv "$binary" 2>&1)"; then
-            grep -qx 'Signature=adhoc' <<<"$signature"
-            grep -qx 'TeamIdentifier=not set' <<<"$signature"
-            ! grep -q '^Authority=' <<<"$signature" || exit 1
-            codesign --remove-signature "$binary"
-          fi
-          if codesign -dv "$binary" >/dev/null 2>&1 || codesign -dv "$app" >/dev/null 2>&1; then
-            echo 'Unexpected signature on simulator test output' >&2
-            exit 1
-          fi
+          [[ "$(lipo -archs "$binary")" == arm64 ]]
+          strip_local_seal() {
+            local target="$1" signature
+            if signature="$(codesign -dvv "$target" 2>&1)"; then
+              if ! grep -qx 'Signature=adhoc' <<<"$signature" ||
+                 ! grep -qx 'TeamIdentifier=not set' <<<"$signature" ||
+                 grep -q '^Authority=' <<<"$signature"; then
+                echo "Unexpected non-ad-hoc signature on $target" >&2
+                return 1
+              fi
+              codesign --remove-signature "$target"
+            fi
+            if codesign -dv "$target" >/dev/null 2>&1; then
+              echo "Signature remains on $target" >&2
+              return 1
+            fi
+          }
+          strip_local_seal "$app"
+          while IFS= read -r -d '' obj; do
+            if [[ "$(file -b "$obj")" == Mach-O* ]]; then
+              strip_local_seal "$obj"
+            fi
+          done < <(find "$app" -type f -print0)
+          [[ "$(lipo -archs "$binary")" == arm64 ]]
+          ! codesign -dv "$app" >/dev/null 2>&1 || exit 1
           echo "Unsigned simulator app qualified: $GITHUB_SHA"
 
   android-unsigned:
